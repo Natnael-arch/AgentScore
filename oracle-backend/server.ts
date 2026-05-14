@@ -123,8 +123,14 @@ app.get("/score/:addr", async (req, res) => {
     });
 
   } catch (error: any) {
-    console.error("Error processing score request:", error.message);
-    res.status(500).json({ error: error.message });
+    const errorMsg = error.message || "Unknown error";
+    console.error(`❌ [ORACLE ERROR] ${errorMsg}`);
+    if (error.stack) console.error(error.stack);
+    res.status(500).json({ 
+      error: "Internal Oracle Error", 
+      details: errorMsg,
+      timestamp: new Date().toISOString()
+    });
   }
 });
 

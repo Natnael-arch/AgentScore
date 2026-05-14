@@ -165,7 +165,7 @@ async function scoreTradingPerformance(
 
     const vault = new ethers.Contract(TRADE_VAULT, abi, provider);
     const latestBlock = await provider.getBlockNumber();
-    const fromBlock   = Math.max(0, latestBlock - 50000);
+    const fromBlock   = Math.max(0, latestBlock - 5000); // Reduced from 50k to 5k for stability
 
     // Get all positions opened by this agent
     const openFilter = vault.filters.PositionOpened(null, agentAddress);
