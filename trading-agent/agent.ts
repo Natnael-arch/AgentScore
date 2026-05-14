@@ -442,6 +442,13 @@ async function managePositions(
 // ── Settle profit through X402Processor ───────────────────────
 async function settlePnl(amount: bigint): Promise<void> {
   if (!process.env.X402_PROCESSOR_ADDRESS || amount <= 0n) return;
+
+  // If no active loan, skip the split — nothing to repay, keep 100% profit
+  if (!currentLoan.hasLoan) {
+    const total = ethers.formatUnits(amount, 18);
+    console.log(`[REPAY] No active loan — keeping full profit (${total} PYUSD)`);
+    return;
+  }
   try {
     const x402 = new ethers.Contract(
       process.env.X402_PROCESSOR_ADDRESS, X402_ABI, wallet
@@ -624,7 +631,7 @@ async function start() {
   });
   console.log(`   Passport:   ${knownPassportAddr || "NOT SET"}`);
 
-  // Try MCP for live session budget
+  // Try to load active Passport session for x402 signing
   try {
     const mcpClient = new KitePassportMCPClient("https://neo.dev.gokite.ai/v1/mcp");
     const res = await mcpClient.callTool('get_payer_addr', {});
@@ -636,8 +643,10 @@ async function start() {
       }
     });
     console.log(`   Session Payer: ${res.payer_addr}`);
+    console.log(`[PASSPORT] ✅ Active session loaded — x402 signing enabled`);
   } catch (e: any) {
-    console.log(`[PASSPORT] MCP unavailable, using static address: ${e.message}`);
+    console.log(`[PASSPORT] ⚠ No active session (${e.message}) — using static Passport address`);
+    console.log(`[PASSPORT]   Passport contract is still set. Score attestation will use raw API fallback.`);
   }
 
   // Initial score fetch

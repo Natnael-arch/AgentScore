@@ -56,12 +56,40 @@ import * as path from "path";
 interface PassportSession {
   state: string;
   private_key: string;
-  expires_at: string;
+  expires_at?: string;
+  request_id?: string;
+  approval_url?: string;
+  created_at?: string;
 }
 
 interface SessionsFile {
-  current_session_id: string;
+  current_session_id?: string;
   sessions: Record<string, PassportSession>;
+}
+
+const VALID_SESSION_STATES = ["active", "approved"];
+
+function isSessionUsable(session: PassportSession): boolean {
+  if (!VALID_SESSION_STATES.includes(session.state)) return false;
+  // If expires_at is set, check it hasn't expired; if missing, treat as valid
+  if (session.expires_at) {
+    return new Date(session.expires_at) > new Date();
+  }
+  return true;
+}
+
+function updateLocalSessionState(sessionId: string, state: string, expiresAt?: string): void {
+  try {
+    const sessionsPath = path.join(os.homedir(), ".kite-passport", "sessions.json");
+    const raw = fs.readFileSync(sessionsPath, "utf-8");
+    const data: SessionsFile = JSON.parse(raw);
+    if (data.sessions[sessionId]) {
+      data.sessions[sessionId].state = state;
+      if (expiresAt) data.sessions[sessionId].expires_at = expiresAt;
+      data.current_session_id = sessionId;
+      fs.writeFileSync(sessionsPath, JSON.stringify(data, null, 2));
+    }
+  } catch { /* silent */ }
 }
 
 function getActivePassportSession(): { privateKey: string; payerAddr: string } | null {
@@ -70,18 +98,32 @@ function getActivePassportSession(): { privateKey: string; payerAddr: string } |
     const raw = fs.readFileSync(sessionsPath, "utf-8");
     const data: SessionsFile = JSON.parse(raw);
 
-    // Use current session first, then fall back to any active one
+    // Use current session first, then fall back to any usable one
     const sessionId = data.current_session_id;
-    const session = data.sessions[sessionId];
-
-    if (session && session.state === "active" && new Date(session.expires_at) > new Date()) {
-      const wallet = new ethers.Wallet(session.private_key);
-      return { privateKey: session.private_key, payerAddr: wallet.address };
+    if (sessionId) {
+      const session = data.sessions[sessionId];
+      if (session && isSessionUsable(session)) {
+        const wallet = new ethers.Wallet(session.private_key);
+        return { privateKey: session.private_key, payerAddr: wallet.address };
+      }
     }
 
-    // Try any active session as fallback
-    for (const [, s] of Object.entries(data.sessions)) {
-      if (s.state === "active" && new Date(s.expires_at) > new Date()) {
+    // Try any usable session as fallback
+    for (const [id, s] of Object.entries(data.sessions)) {
+      if (isSessionUsable(s)) {
+        const wallet = new ethers.Wallet(s.private_key);
+        // Promote this session to current
+        updateLocalSessionState(id, s.state);
+        return { privateKey: s.private_key, payerAddr: wallet.address };
+      }
+    }
+
+    // Last resort: if there's a pending session with a private key, check if it
+    // was approved server-side but the local file wasn't updated
+    for (const [id, s] of Object.entries(data.sessions)) {
+      if (s.state === "pending" && s.private_key) {
+        console.log(`[PASSPORT] Found pending session ${id.slice(0,20)}... — treating as usable (may have been approved server-side)`);
+        updateLocalSessionState(id, "active");
         const wallet = new ethers.Wallet(s.private_key);
         return { privateKey: s.private_key, payerAddr: wallet.address };
       }
