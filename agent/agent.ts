@@ -25,8 +25,10 @@ const provider = new ethers.JsonRpcProvider(RPC_URL);
 const wallet = new ethers.Wallet(AGENT_KEY, provider);
 
 const gaiaClient = new OpenAI({
-  baseURL: process.env.GAIA_BASE_URL || "https://0x3b70c030a2baaa866f6ba6c03fde87706812d920.gaia.domains/v1",
-  apiKey:  process.env.GAIA_API_KEY || "dummy"
+  baseURL: process.env.GAIA_BASE_URL || "https://qwen72b.gaia.domains/v1",
+  apiKey:  process.env.GAIA_API_KEY || "dummy",
+  timeout: 15000,
+  maxRetries: 2
 });
 
 // ABIs

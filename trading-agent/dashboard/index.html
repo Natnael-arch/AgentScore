@@ -164,6 +164,7 @@
       <div style="display:flex;align-items:center;gap:16px">
         <div class="logo">Kite<span style="color:var(--blue)">Credit</span>
           <span style="color:var(--text3);font-size:11px;font-weight:400">/ Trading Agent</span>
+          <span id="demo-badge" style="display: none; background: #f59e0b; color: #000; font-size: 10px; padding: 2px 8px; border-radius: 4px; font-family: 'JetBrains Mono', monospace; font-weight: bold; margin-left: 8px;">DEMO MODE</span>
         </div>
         <!-- Pulsing green dot + LIVE text -->
         <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text2)">
@@ -201,8 +202,12 @@
               <span id="passport-status" style="font-weight:700;color:#f59e0b;font-size:11px">Wallet Only</span>
             </div>
             <div class="cap-row">
-              <span style="color:#64748b">Wallet</span>
+              <span style="color:#64748b">EOA Wallet</span>
               <a id="id-agent-addr" href="#" target="_blank" style="color:#e2e8f0;text-decoration:none">--</a>
+            </div>
+            <div class="cap-row">
+              <span style="color:#64748b">AA Wallet</span>
+              <a id="agent-aa-addr" href="https://testnet.kitescan.ai/address/0xB0862849a8AB2415c773020cb1BFECA51a87d0Aa" target="_blank" style="color:#e2e8f0;text-decoration:none">0xB086...d0Aa</a>
             </div>
             <div class="cap-row">
               <span style="color:#64748b">Passport</span>
@@ -244,6 +249,20 @@
                 <div id="sb-age" style="width:0%;height:100%;background:var(--blue);border-radius:1px;transition:width .5s"></div>
               </div>
               <div id="sv-age" style="font-size:9px;color:var(--text2);width:28px;text-align:right">0d</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:5px">
+              <div style="font-size:9px;color:var(--text3);width:56px;text-align:right">Trading</div>
+              <div style="flex:1;background:var(--bg4);border-radius:1px;height:4px;overflow:hidden">
+                <div id="factor-trading" style="width:0%;height:100%;background:var(--blue);border-radius:1px;transition:width .5s"></div>
+              </div>
+              <div id="factor-trading-val" style="font-size:9px;color:var(--text2);width:28px;text-align:right">0</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:5px">
+              <div style="font-size:9px;color:var(--text3);width:56px;text-align:right">Passport</div>
+              <div style="flex:1;background:var(--bg4);border-radius:1px;height:4px;overflow:hidden">
+                <div id="factor-passport" style="width:0%;height:100%;background:var(--blue);border-radius:1px;transition:width .5s"></div>
+              </div>
+              <div id="factor-passport-val" style="font-size:9px;color:var(--text2);width:28px;text-align:right">0</div>
             </div>
           </div>
 
@@ -453,10 +472,14 @@
         document.getElementById('ws-network-status').textContent = '● Live';
         document.getElementById('ws-network-status').style.color = 'var(--green)';
         clearTimeout(wsReconnectTimer);
+
+        const badge = document.getElementById('demo-badge');
+        if (badge) badge.style.display = 'none';
       };
 
       ws.onmessage = (event) => {
         const msg = JSON.parse(event.data);
+        console.log('📦 Received:', msg.type);
         if (msg.type === 'state') {
           updateDashboard(msg.data);
         }
@@ -470,6 +493,13 @@
         
         document.getElementById('ws-network-status').textContent = '● Reconnecting...';
         document.getElementById('ws-network-status').style.color = 'var(--amber)';
+        
+        setTimeout(() => {
+          if (!ws || ws.readyState !== WebSocket.OPEN) {
+            startDemoMode();
+          }
+        }, 5000);
+
         wsReconnectTimer = setTimeout(connectWS, 3000);
       };
 
@@ -488,6 +518,12 @@
         if (idAgentAddr) {
           idAgentAddr.textContent = state.agentAddress.slice(0,6) + '...' + state.agentAddress.slice(-4);
           idAgentAddr.href = 'https://testnet.kitescan.ai/address/' + state.agentAddress;
+        }
+
+        const aaAddr = document.getElementById('agent-aa-addr');
+        if (aaAddr && state.aaAddress) {
+          aaAddr.textContent = state.aaAddress.slice(0,6) + '...' + state.aaAddress.slice(-4);
+          aaAddr.href = 'https://testnet.kitescan.ai/address/' + state.aaAddress;
         }
       }
 
@@ -536,12 +572,25 @@
       if (state.loopCount !== undefined) {
         document.getElementById('loop-num').textContent = state.loopCount;
       }
+
+      const sigModelEl = document.getElementById('sig-model');
+      if (sigModelEl) {
+        sigModelEl.textContent = state.lastSignal?.model ?? 'qwen3-0.6b';
+      }
+
+      const borrowed  = parseFloat(state.loan?.borrowed ?? '0');
+      const maxLoan   = state.scoreData?.maxLoan ?? 0;
+      const available = Math.max(0, maxLoan - borrowed).toFixed(2);
+      const availEl = document.getElementById('avail');
+      if (availEl) availEl.textContent = '$' + available;
     }
 
     // Price Update
     function updatePrice(ethData) {
-      const price = ethData.price;
-      const change = ethData.change24h;
+      const price  = ethData?.price;
+      const change = ethData?.change12m ?? ethData?.change4m ?? 0;
+
+      if (price == null || isNaN(price)) return;
 
       priceHistory.push({ x: Date.now(), y: price });
       if (priceHistory.length > MAX_POINTS) priceHistory.shift();
@@ -550,17 +599,19 @@
       chart.update('none');
 
       document.getElementById('eth-price').textContent = '$' + price.toFixed(2);
-      document.getElementById('eth-mini').textContent = '$' + price.toFixed(2);
+      document.getElementById('eth-mini').textContent  = '$' + price.toFixed(2);
 
       const changeEl = document.getElementById('eth-change');
       changeEl.textContent = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
       changeEl.style.background = change >= 0 ? '#10b98115' : '#ef444415';
       changeEl.style.color = change >= 0 ? 'var(--green)' : 'var(--red)';
 
-      const hi = Math.max(...priceHistory.map(p => p.y));
-      const lo = Math.min(...priceHistory.map(p => p.y));
-      document.getElementById('price-high').textContent = '$' + hi.toFixed(0);
-      document.getElementById('price-low').textContent  = '$' + lo.toFixed(0);
+      if (priceHistory.length > 0) {
+        const hi = Math.max(...priceHistory.map(p => p.y));
+        const lo = Math.min(...priceHistory.map(p => p.y));
+        document.getElementById('price-high').textContent = '$' + hi.toFixed(0);
+        document.getElementById('price-low').textContent  = '$' + lo.toFixed(0);
+      }
     }
 
     // Score Update
@@ -598,6 +649,18 @@
       document.getElementById('sb-age').style.width = Math.min(age*2, 100) + '%';
       document.getElementById('sv-age').textContent = age + 'd';
 
+      // Trading performance (max 55 pts)
+      const tradingPts = scoreData.factors?.trading ?? 0;
+      const tradingPct = (tradingPts / 55) * 100;
+      document.getElementById('factor-trading').style.width = tradingPct + '%';
+      document.getElementById('factor-trading-val').textContent = tradingPts;
+
+      // Passport reputation (max 27 pts)
+      const passportPts = scoreData.factors?.discipline ?? 0;
+      const passportPct = (passportPts / 27) * 100;
+      document.getElementById('factor-passport').style.width = passportPct + '%';
+      document.getElementById('factor-passport-val').textContent = passportPts;
+
       // Capital
       const maxL = scoreData.maxLoan || 0;
       document.getElementById('max-loan').textContent = '$' + maxL + ' PYUSD';
@@ -628,7 +691,6 @@
         document.getElementById('deployed').textContent = '$0.00';
         // Max loan minus deployed
         const mlStr = document.getElementById('max-loan').textContent.replace(/[^0-9.-]+/g,"");
-        document.getElementById('avail').textContent = '$' + mlStr;
         document.getElementById('cap-bar').style.width = '0%';
         return;
       }
@@ -687,8 +749,6 @@
       document.getElementById('deployed').textContent = '$' + deployed.toFixed(2);
       const mlStr = document.getElementById('max-loan').textContent.replace(/[^0-9.-]+/g,"");
       const ml = parseFloat(mlStr) || 0;
-      const avail = ml > deployed ? ml - deployed : 0;
-      document.getElementById('avail').textContent = '$' + avail.toFixed(2);
       const capPct = ml > 0 ? Math.min((deployed / ml) * 100, 100) : 0;
       document.getElementById('cap-bar').style.width = capPct + '%';
     }
@@ -707,7 +767,7 @@
           ${badge}
         </div>
         <div style="font-size:10px;color:var(--text2);line-height:1.4">${sig.reason}</div>
-        <div style="font-size:9px;color:var(--text3);margin-top:4px">qwen72b · ${new Date().toLocaleTimeString()}</div>
+        <div style="font-size:9px;color:var(--text3);margin-top:4px"><span id="sig-model">—</span> · ${new Date().toLocaleTimeString()}</div>
       `;
     }
 
@@ -839,6 +899,8 @@
     let demoInterval = null;
 
     function startDemoMode() {
+      const badge = document.getElementById('demo-badge');
+      if (badge) badge.style.display = 'inline-block';
       if (demoInterval) return;
       demoInterval = setInterval(() => {
         if (ws && ws.readyState === WebSocket.OPEN) {
@@ -876,7 +938,6 @@
 
     // Start everything
     connectWS();
-    startDemoMode();
   </script>
 </body>
 </html>

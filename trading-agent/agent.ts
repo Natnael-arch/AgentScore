@@ -1,3 +1,6 @@
+import dns from "node:dns";
+dns.setDefaultResultOrder("ipv4first");
+
 import express        from "express";
 import { WebSocketServer, WebSocket } from "ws";
 import { ethers }     from "ethers";
@@ -59,8 +62,40 @@ async function withRetry<T>(
 
 const gaiaClient = new OpenAI({
   baseURL: process.env.GAIA_BASE_URL!,
-  apiKey:  process.env.GAIA_API_KEY!
+  apiKey:  process.env.GAIA_API_KEY!,
+  timeout: 12000,
+  maxRetries: 0   // we handle retries + fallback ourselves
 });
+
+// Tracks live Gaia node health — updated by probeGaiaNode()
+let gaiaNodeOk = true;
+
+async function probeGaiaNode(): Promise<void> {
+  const url = (process.env.GAIA_BASE_URL || "").replace(/\/v1\/?$/, "/v1/models");
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${process.env.GAIA_API_KEY}` },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (res.ok) {
+      gaiaNodeOk = true;
+      console.log(`[GAIA] ✅ Node healthy: ${url}`);
+    } else {
+      const body = await res.text().catch(() => "");
+      gaiaNodeOk = false;
+      console.warn(`[GAIA] ⚠ Node probe failed HTTP ${res.status}: ${body.slice(0, 120)}`);
+      if (res.status === 404) {
+        console.warn(`[GAIA] ⛔ 404 — Node does not exist. The node ${process.env.GAIA_BASE_URL} is decommissioned.`);
+        console.warn(`[GAIA]    → Falling back to rule-based signals. Update GAIA_BASE_URL to a live node.`);
+        console.warn(`[GAIA]    → Live nodes: https://docs.gaianet.ai/nodes`);
+      }
+    }
+  } catch (err: any) {
+    gaiaNodeOk = false;
+    console.warn(`[GAIA] ⚠ Node unreachable: ${err.message}`);
+  }
+}
 
 let skipCooldown = 0;
 
@@ -94,15 +129,17 @@ let vault = process.env.TRADE_VAULT_ADDRESS
 // ── Agent state (broadcast to dashboard) ─────────────────────
 interface AgentState {
   agentAddress:    string;
+  aaAddress:       string;
   vaultAddress:    string;
   loopCount:       number;
   lastLoopAt:      string;
   scoreData:       AgentScoreData | null;
   marketPrices:    Record<string, { price: number; change4m: number; change12m: number; rsi: number; trend: string }>;
-  lastSignal:      { asset: string; side: string; reason: string } | null;
+  lastSignal:      { asset: string; side: string; reason: string; model?: string; timestamp?: string } | null;
   openPositions:   PositionData[];
   vaultStats:      VaultStats | null;
   recentTxs:       { hash: string; type: string; timestamp: string }[];
+  lastRepayment?:  { total: string; toPool: string; toAgent: string; txHash: string; explorerUrl: string };
   status:          "RUNNING" | "WAITING" | "ERROR";
   error:           string | null;
   passport:        { verified: boolean; address: string | null; sessionBudgetRemaining: string | null } | null;
@@ -111,6 +148,7 @@ interface AgentState {
 
 let state: AgentState = {
   agentAddress:  wallet.address,
+  aaAddress:     "",
   vaultAddress:  process.env.TRADE_VAULT_ADDRESS || "",
   loopCount:     0,
   lastLoopAt:    "",
@@ -217,13 +255,17 @@ async function refreshLoanState(): Promise<void> {
 
 // ── WebSocket server — broadcasts state to dashboard ──────────
 const WS_PORT = Number(process.env.WS_PORT) || 4001;
-const wss     = new WebSocketServer({ port: WS_PORT });
+const wss     = new WebSocketServer({ port: WS_PORT, host: "0.0.0.0" });
 const clients = new Set<WebSocket>();
 
 wss.on("connection", (ws) => {
   clients.add(ws);
+  console.log(`[WS] Client connected. Total: ${clients.size}`);
   ws.send(JSON.stringify({ type: "state", data: state }));
-  ws.on("close", () => clients.delete(ws));
+  ws.on("close", () => {
+    clients.delete(ws);
+    console.log(`[WS] Client disconnected. Total: ${clients.size}`);
+  });
   ws.on("error", () => clients.delete(ws));
 });
 
@@ -240,6 +282,9 @@ function broadcast(update: Partial<AgentState>) {
       : null
   }};
   const msg = JSON.stringify({ type: "state", data: state });
+  if (clients.size > 0) {
+    console.log(`[WS] Broadcasting state to ${clients.size} clients`);
+  }
   for (const client of clients) {
     if (client.readyState === WebSocket.OPEN) {
       client.send(msg);
@@ -334,21 +379,31 @@ async function getMarketData() {
   };
 }
 
-// ── Gaia trade signal ────────────────────────
+// ── Deterministic fallback signal (RSI + momentum rules) ─────
+function ruleBasedSignal(
+  rsi: number,
+  trend: string,
+  threeCandle: number
+): { side: "LONG" | "SKIP"; reason: string } {
+  if (rsi > 70)    return { side: "SKIP", reason: `RSI overbought (${rsi.toFixed(1)})` };
+  if (trend === "DOWN") return { side: "SKIP", reason: "Trend is DOWN" };
+  if (threeCandle < -0.3) return { side: "SKIP", reason: `Negative 3-candle momentum (${threeCandle.toFixed(2)}%)` };
+  if (rsi < 65 && threeCandle > 0) return { side: "LONG", reason: `RSI ${rsi.toFixed(1)}, momentum +${threeCandle.toFixed(2)}%` };
+  return { side: "SKIP", reason: `No clear edge (RSI ${rsi.toFixed(1)}, trend ${trend})` };
+}
+
+// ── Gaia AI trade signal with rule-based fallback ─────────────
 async function getTradeSignal(
   asset: string,
   currentPrice: number,
   rsi: number,
   trend: string,
   threeCandle: number
-): Promise<{ side: "LONG" | "SKIP"; reason: string }> {
+): Promise<{ side: "LONG" | "SKIP"; reason: string; model?: string }> {
 
   // TEST MODE — bypass AI entirely
   if (process.env.TEST_FORCE_TRADE === "true") {
-    return {
-      side: "LONG",
-      reason: "Test mode — forced trade to verify full loop"
-    };
+    return { side: "LONG", reason: "Test mode — forced trade to verify full loop", model: "test" };
   }
 
   // SKIP cooldown — don't waste API calls
@@ -358,36 +413,62 @@ async function getTradeSignal(
     return { side: "SKIP", reason: "Cooldown active" };
   }
 
-  try {
-    const response = await gaiaClient.chat.completions.create({
-      model: process.env.GAIA_MODEL!,
-      max_tokens: 60,
-      messages: [
-        {
-          role: "system",
-          content: "You are a trading signal AI. Respond ONLY with valid JSON. No explanation, no markdown."
-        },
-        {
-          role: "user",
-          content: `Asset: ${asset} @ $${currentPrice}
-RSI: ${rsi} | Trend: ${trend} | 3-candle change: ${threeCandle}%
-Rules: LONG if RSI<65 and momentum positive. SKIP if RSI>70 or trend DOWN.
-Respond ONLY: {"side":"LONG" or "SKIP","reason":"max 10 words"}`
-        }
-      ]
-    });
+  // ── Tier 1: Gaia AI (skip if known-dead to save time) ────────
+  if (gaiaNodeOk) {
+    try {
+      const response = await gaiaClient.chat.completions.create({
+        model: process.env.GAIA_MODEL!,
+        max_tokens: 60,
+        messages: [
+          {
+            role: "system",
+            content: "You are a trading signal AI. Respond ONLY with valid JSON. No explanation, no markdown."
+          },
+          {
+            role: "user",
+            content: `Asset: ${asset} @ $${currentPrice}\nRSI: ${rsi} | Trend: ${trend} | 3-candle change: ${threeCandle}%\nRules: LONG if RSI<65 and momentum positive. SKIP if RSI>70 or trend DOWN.\nRespond ONLY: {"side":"LONG" or "SKIP","reason":"max 10 words"}`
+          }
+        ]
+      });
 
-    const text = response.choices[0].message.content?.trim() || "";
-    const signal = JSON.parse(text);
+      const text = response.choices[0].message.content?.trim() || "";
+      const signal = JSON.parse(text);
+      if (signal.side === "SKIP") skipCooldown = 3;
+      console.log(`[SIGNAL] ✅ Gaia AI → ${signal.side}: ${signal.reason}`);
+      return { ...signal, model: process.env.GAIA_MODEL ?? "gaia" };
 
-    if (signal.side === "SKIP") skipCooldown = 3;
+    } catch (err: any) {
+      // Classify the error precisely
+      const msg: string = err.message ?? String(err);
+      const status: number | undefined = err.status ?? err.response?.status;
 
-    return signal;
-
-  } catch (err: any) {
-    console.error("[SIGNAL] Gaia API error:", err.message);
-    return { side: "SKIP", reason: "API error — skipping" };
+      if (status === 404) {
+        gaiaNodeOk = false;
+        console.error(`[SIGNAL] ❌ Gaia 404 — Node decommissioned. Switching to rule-based fallback.`);
+        console.error(`[SIGNAL]    Node: ${process.env.GAIA_BASE_URL}`);
+        console.error(`[SIGNAL]    Fix: update GAIA_BASE_URL in .env → https://docs.gaianet.ai/nodes`);
+      } else if (status === 401 || status === 403) {
+        gaiaNodeOk = false;
+        console.error(`[SIGNAL] ❌ Gaia auth error (${status}) — check GAIA_API_KEY in .env`);
+      } else if (msg.includes("timeout") || msg.includes("ETIMEDOUT") || err.code === "ECONNRESET") {
+        console.warn(`[SIGNAL] ⚠ Gaia timeout — will retry next loop`);
+      } else {
+        console.error(`[SIGNAL] ❌ Gaia error [${status ?? err.code ?? "unknown"}]: ${msg.slice(0, 120)}`);
+      }
+    }
+  } else {
+    console.log(`[SIGNAL] ⏭ Gaia node known-dead — using rule-based signal directly`);
+    // Re-probe every 10 loops in case node comes back
+    if (skipCooldown === 0 && state.loopCount % 10 === 0) {
+      probeGaiaNode().catch(() => {});
+    }
   }
+
+  // ── Tier 2: Deterministic rule-based fallback ─────────────────
+  const fallback = ruleBasedSignal(rsi, trend, threeCandle);
+  console.log(`[SIGNAL] 📐 SOURCE: RULE-BASED FALLBACK → ${fallback.side}: ${fallback.reason}`);
+  if (fallback.side === "SKIP") skipCooldown = 2;
+  return { ...fallback, model: "rule-based" };
 }
 
 // ── Open position via AA batch (vault + attest) ─────────────
@@ -415,13 +496,13 @@ async function managePositions(
   prices: Record<string, MarketAnalysis>
 ): Promise<void> {
   if (!vault) return;
-  const positions = await withRetry(() => getOpenPositionDetails(vault));
+  const positions = await withRetry(() => getOpenPositionDetails(vault!));
 
   for (const pos of positions) {
     const currentPrice = prices[pos.asset]?.price ?? 0;
     if (!currentPrice) continue;
 
-    const result = await withRetry(() => checkAndClosePosition(vault, pos.id, currentPrice));
+    const result = await withRetry(() => checkAndClosePosition(vault!, pos.id, currentPrice));
 
     if (result.closed) {
       const pnlDisplay = ethers.formatUnits(result.pnl, 18);
@@ -524,7 +605,8 @@ async function tradingLoop(): Promise<void> {
     const prices = await getMarketData();
     broadcast({ marketPrices: prices });
     const eth = prices.ETH;
-    console.log(`\n── Loop #${state.loopCount} | ETH $${eth.price.toFixed(2)} | 4m: ${eth.change4m.toFixed(3)}% | 12m: ${eth.change12m.toFixed(3)}% | RSI: ${eth.rsi.toFixed(1)} | ${eth.trend}`);
+    const signalSource = gaiaNodeOk ? `GAIA (${process.env.GAIA_MODEL})` : "RULE-BASED FALLBACK";
+    console.log(`\n── Loop #${state.loopCount} | ${signalSource} | ETH $${eth.price.toFixed(2)} | RSI: ${eth.rsi.toFixed(1)} | ${eth.trend}`);
 
     // 2. Manage existing positions
     await managePositions(prices);
@@ -532,8 +614,8 @@ async function tradingLoop(): Promise<void> {
     // 3. Refresh vault stats and open positions
     if (vault) {
       const [stats, positions] = await withRetry(() => Promise.all([
-        getVaultStats(vault),
-        getOpenPositionDetails(vault)
+        getVaultStats(vault!),
+        getOpenPositionDetails(vault!)
       ]));
       broadcast({ vaultStats: stats, openPositions: positions });
     }
@@ -543,16 +625,24 @@ async function tradingLoop(): Promise<void> {
       // TEST MODE — forces immediate LONG, bypasses AI
       const TEST_FORCE_TRADE = process.env.TEST_FORCE_TRADE === 'true';
 
-      const { side, reason } = TEST_FORCE_TRADE
-        ? { side: 'LONG' as const, reason: 'Test mode — forced trade to verify full loop' }
+      const signal = TEST_FORCE_TRADE
+        ? { side: 'LONG' as const, reason: 'Test mode — forced trade to verify full loop', model: 'test' }
         : await getTradeSignal("ETH", prices.ETH.price, prices.ETH.rsi, prices.ETH.trend, prices.ETH.change12m);
       
-      broadcast({ lastSignal: { asset: "ETH", side, reason } });
-      console.log(`[SIGNAL] ETH: ${side} — ${reason}`);
+      broadcast({ 
+        lastSignal: { 
+          asset: "ETH", 
+          side:   signal.side, 
+          reason: signal.reason, 
+          model:  signal.model ?? (gaiaNodeOk ? (process.env.GAIA_MODEL ?? 'gaia') : 'rule-based'),
+          timestamp: new Date().toISOString()
+        } 
+      });
+      console.log(`[SIGNAL] ETH: ${signal.side} — ${signal.reason}`);
 
-      if (side === "LONG") {
+      if (signal.side === "LONG") {
         await openPosition("ETH", prices.ETH.price);
-        const positions = vault ? await withRetry(() => getOpenPositionDetails(vault)) : [];
+        const positions = vault ? await withRetry(() => getOpenPositionDetails(vault!)) : [];
         broadcast({ openPositions: positions });
       }
     }
@@ -601,6 +691,9 @@ app.listen(PORT);
 // ── Start ─────────────────────────────────────────────────────
 async function start() {
 
+  // Probe Gaia node health before first loop
+  await probeGaiaNode();
+
 
   // Compute AA wallet address
   const aaSDK = new GokiteAASDK(
@@ -609,6 +702,7 @@ async function start() {
     "https://bundler-service.staging.gokite.ai/rpc/"
   );
   const aaWalletAddress = aaSDK.getAccountAddress(wallet.address);
+  state.aaAddress = aaWalletAddress;
 
   console.log(`
 🤖 KiteCredit Trading Agent
