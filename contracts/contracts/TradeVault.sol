@@ -42,7 +42,7 @@ contract TradeVault {
 
     uint256 public immutable stopLossBps    = 300;  // 3%
     uint256 public immutable takeProfitBps  = 500;  // 5%
-    uint256 public immutable maxHoldSeconds = 1800; // 30 minutes
+    uint256 public immutable maxHoldSeconds = 300; // 5 minutes
 
     constructor() {
         owner = msg.sender;

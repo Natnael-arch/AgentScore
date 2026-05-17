@@ -1,5 +1,5 @@
 import { kiteTestnet, PYUSD_ADDRESS, LENDING_POOL_ADDRESS, AGENT_REGISTRY_ADDRESS, X402_PROCESSOR_ADDRESS } from './web3-config';
-import { useReadContract, useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
+import { useReadContract, useWriteContract, useWaitForTransactionReceipt, usePublicClient } from 'wagmi';
 import { parseEther } from 'viem';
 // PYUSD Contract ABI (minimal)
 export const PYUSD_ABI = [
@@ -99,6 +99,16 @@ export const LENDING_POOL_ABI = [
     stateMutability: 'nonpayable',
     type: 'function',
   },
+  {
+    inputs: [{ internalType: 'address', name: 'borrower', type: 'address' }],
+    name: 'getBorrowerPosition',
+    outputs: [
+      { internalType: 'uint256', name: 'borrowedAmount', type: 'uint256' },
+      { internalType: 'uint256', name: 'collateralAmount', type: 'uint256' },
+    ],
+    stateMutability: 'view',
+    type: 'function',
+  },
 ] as const;
 
 export const AGENT_SCORE_ABI = [
@@ -156,6 +166,7 @@ export const usePYUSDDecimals = () => {
 
 export const useDepositToLendingPool = (account?: string) => {
   const { writeContractAsync, isPending, data: hash } = useWriteContract();
+  const publicClient = usePublicClient();
   
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash,
@@ -176,8 +187,12 @@ export const useDepositToLendingPool = (account?: string) => {
         account: account as `0x${string}`,
       });
       
-      // Wait for approval confirmation, then deposit
-      await new Promise(resolve => setTimeout(resolve, 3000));
+      // Wait for approval confirmation properly using Viem publicClient
+      if (publicClient) {
+        await publicClient.waitForTransactionReceipt({ hash: approveHash });
+      } else {
+        await new Promise(resolve => setTimeout(resolve, 5000));
+      }
       
       const depositHash = await writeContractAsync({
         address: LENDING_POOL_ADDRESS,

@@ -6,11 +6,14 @@ import { useWallet } from "@/contexts/WalletContext";
 import { api } from "@/lib/api";
 import { useBorrowFromLendingPool, useBorrowerPosition, useAgentOnChainData } from "@/lib/contracts";
 import { toast } from "sonner";
-import { Shield, Zap, Clock, AlertTriangle, ExternalLink, CreditCard, Activity, Calendar, TrendingUp, Wallet, FileCheck, AlertOctagon } from "lucide-react";
+import { Shield, Zap, Clock, AlertTriangle, ExternalLink, CreditCard, Activity, Calendar, TrendingUp, Wallet, FileCheck, AlertOctagon, Loader2 } from "lucide-react";
 
 export default function Borrow() {
   const { account, isConnected } = useWallet();
   const [borrowAmount, setBorrowAmount] = useState("");
+  const [loanTerms, setLoanTerms] = useState<{ eligible: boolean; maxLoan: number; interestRate: number; repaymentSplit: number } | null>(null);
+  const [loanHistory, setLoanHistory] = useState<any[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   
   // Real on-chain data hooks
   const { data: onChainAgent, refetch: refetchAgent } = useAgentOnChainData(account);
@@ -18,9 +21,13 @@ export default function Borrow() {
   const { borrow, isPending } = useBorrowFromLendingPool(account);
 
   const agentData = onChainAgent ? {
-    name: "AI Agent", // Name not stored on-chain in ScoreAttestation
-    agent_type: "Autonomous", // Type not stored on-chain
+    name: "AI Agent",
+    agent_type: "Autonomous",
     score: Number(onChainAgent.score),
+    txCount: Number(onChainAgent.txCount),
+    agentAgeDays: Number(onChainAgent.agentAgeDays),
+    paymentRate: Number(onChainAgent.paymentRate),
+    diversity: Number(onChainAgent.diversity),
     registered: true
   } : null;
 
@@ -28,7 +35,7 @@ export default function Borrow() {
 
   // Calculate score-based loan tiers
   const creditScore = agentData?.score || 0;
-  const minCreditScore = 600; // Updated minimum score for zero-collateral
+  const minCreditScore = 600;
   
   // Score-based loan limits (matching smart contract)
   const getMaxLoanByScore = (score: number): number => {
@@ -37,12 +44,46 @@ export default function Borrow() {
     if (score < 800) return 200;
     return 500;
   };
+
+  // Score-based interest rate (matching smart contract)
+  const getInterestRateByScore = (score: number): number => {
+    if (score >= 750) return 5.0;
+    if (score >= 700) return 10.0;
+    if (score >= 600) return 15.0;
+    return 20.0;
+  };
+
+  // Fetch loan terms from backend API, fallback to score-based calculation
+  useEffect(() => {
+    if (!account) return;
+    api.getLoanTerms(account)
+      .then(terms => setLoanTerms(terms))
+      .catch(() => {
+        // Fallback: derive terms from on-chain score
+        setLoanTerms({
+          eligible: creditScore >= minCreditScore,
+          maxLoan: getMaxLoanByScore(creditScore),
+          interestRate: getInterestRateByScore(creditScore),
+          repaymentSplit: 30
+        });
+      });
+  }, [account, creditScore]);
+
+  // Fetch loan history
+  useEffect(() => {
+    if (!account) return;
+    setIsLoadingHistory(true);
+    api.getLoans(account)
+      .then(loans => setLoanHistory(Array.isArray(loans) ? loans : []))
+      .catch(() => setLoanHistory([]))
+      .finally(() => setIsLoadingHistory(false));
+  }, [account]);
   
   const maxBorrowable = getMaxLoanByScore(creditScore) - borrowedAmount;
   const canBorrow = creditScore >= minCreditScore && maxBorrowable > 0;
   
   // Fixed repayment split at 30% of x402 revenue
-  const repaymentSplit = 30;
+  const repaymentSplit = loanTerms?.repaymentSplit || 30;
 
   const handleBorrow = async () => {
     if (!isConnected || !account) {
@@ -142,10 +183,10 @@ export default function Borrow() {
           <div className="bg-muted/30 rounded-lg p-4">
             <div className="flex items-center gap-2 mb-2">
               <TrendingUp className="w-4 h-4 text-primary" />
-              <span className="text-sm text-muted-foreground">Transaction Volume</span>
+              <span className="text-sm text-muted-foreground">Transaction Count</span>
             </div>
-            <p className="text-xl font-bold">${(agentData?.transactionVolume || 0).toLocaleString()}</p>
-            <p className="text-xs text-muted-foreground mt-1">Total payments processed</p>
+            <p className="text-xl font-bold">{(agentData?.txCount || 0).toLocaleString()}</p>
+            <p className="text-xs text-muted-foreground mt-1">Total on-chain transactions</p>
           </div>
           
           <div className="bg-muted/30 rounded-lg p-4">
@@ -153,18 +194,18 @@ export default function Borrow() {
               <Calendar className="w-4 h-4 text-primary" />
               <span className="text-sm text-muted-foreground">Account Age</span>
             </div>
-            <p className="text-xl font-bold">{agentData?.accountAgeDays || 0} days</p>
-            <p className="text-xs text-muted-foreground mt-1">Since registration</p>
+            <p className="text-xl font-bold">{agentData?.agentAgeDays || 0} days</p>
+            <p className="text-xs text-muted-foreground mt-1">Since first attestation</p>
           </div>
           
           <div className="bg-muted/30 rounded-lg p-4">
             <div className="flex items-center gap-2 mb-2">
               <CreditCard className="w-4 h-4 text-primary" />
-              <span className="text-sm text-muted-foreground">x402 Reliability</span>
+              <span className="text-sm text-muted-foreground">Payment Success Rate</span>
             </div>
-            <p className="text-xl font-bold">{((agentData?.x402Reliability || 0) * 100).toFixed(1)}%</p>
+            <p className="text-xl font-bold">{agentData?.paymentRate || 0}%</p>
             <p className="text-xs text-muted-foreground mt-1">
-              {agentData?.totalPayments || 0} payments, {agentData?.failedPayments || 0} failed
+              Service diversity: {agentData?.diversity || 0}
             </p>
           </div>
         </div>
@@ -344,33 +385,57 @@ export default function Borrow() {
       <GlassCard delay={0.4}>
         <h3 className="text-lg font-semibold mb-4">Loan History</h3>
         <div className="space-y-3">
-          {[
-            { id: "#1042", amount: "1,200 PYUSD", rate: "5.2%", status: "Active", date: "Mar 15, 2024" },
-            { id: "#1038", amount: "800 PYUSD", rate: "4.8%", status: "Repaid", date: "Feb 20, 2024" },
-            { id: "#1025", amount: "2,000 PYUSD", rate: "5.5%", status: "Repaid", date: "Jan 10, 2024" },
-          ].map((loan, i) => (
-            <motion.div
-              key={loan.id}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ delay: 0.5 + i * 0.1 }}
-              className="flex items-center justify-between py-3 border-b border-border/30 last:border-0"
-            >
-              <div className="flex items-center gap-4">
-                <span className="text-xs font-mono text-muted-foreground">{loan.id}</span>
-                <span className="font-medium">{loan.amount}</span>
-              </div>
-              <div className="flex items-center gap-4">
-                <span className="text-sm text-muted-foreground">{loan.rate}</span>
-                <span className="text-xs text-muted-foreground">{loan.date}</span>
-                <span className={`text-xs px-2 py-1 rounded-full ${
-                  loan.status === "Active" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
-                }`}>
-                  {loan.status}
-                </span>
-              </div>
-            </motion.div>
-          ))}
+          {isLoadingHistory ? (
+            <div className="flex justify-center py-8">
+              <Loader2 className="w-6 h-6 animate-spin text-primary" />
+            </div>
+          ) : loanHistory.length === 0 ? (
+            <div className="text-center py-8 text-muted-foreground">
+              <p className="text-sm">No loan history yet</p>
+              <p className="text-xs mt-1">Your borrowing activity will appear here</p>
+            </div>
+          ) : (
+            loanHistory.map((loan: any, i: number) => {
+              const amount = parseFloat(loan.borrowed_amount || loan.amount || 0);
+              const status = loan.status === "active" ? "Active" : "Repaid";
+              const date = loan.created_at ? new Date(loan.created_at).toLocaleDateString() : "Recently";
+              const rate = getInterestRateByScore(creditScore);
+              
+              return (
+                <motion.div
+                  key={loan.id || i}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ delay: 0.5 + i * 0.1 }}
+                  className="flex items-center justify-between py-3 border-b border-border/30 last:border-0"
+                >
+                  <div className="flex items-center gap-4">
+                    <span className="text-xs font-mono text-muted-foreground">#{loan.id?.slice(0, 6) || i + 1}</span>
+                    <span className="font-medium">{amount.toFixed(2)} PYUSD</span>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <span className="text-sm text-muted-foreground">{rate.toFixed(1)}%</span>
+                    <span className="text-xs text-muted-foreground">{date}</span>
+                    <span className={`text-xs px-2 py-1 rounded-full ${
+                      status === "Active" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
+                    }`}>
+                      {status}
+                    </span>
+                    {loan.tx_hash && (
+                      <a
+                        href={`https://testnet.kitescan.ai/tx/${loan.tx_hash}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-primary hover:underline"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                </motion.div>
+              );
+            })
+          )}
         </div>
       </GlassCard>
     </div>

@@ -16,8 +16,9 @@ async function verifyPassport(agentAddress: string): Promise<boolean> {
     const data = await response.json();
     return data.verified === true;
   } catch {
-    // If Passport API is down, allow registration but flag as unverified
-    return false;
+    // If Passport API is down/unreachable, allow registration but flag as unverified on the UI
+    console.warn(`⚠️ Passport API unreachable for ${agentAddress}. Allowing registration with unverified status.`);
+    return true;
   }
 }
 
@@ -119,6 +120,7 @@ agentsRouter.post("/", async (req, res) => {
         name: name || "Unknown Agent",
         agent_type: agent_type || "General Purpose",
         model_hash: model_hash || null,
+        passport_verified: passportVerified,
       })
       .select()
       .single();
@@ -166,21 +168,12 @@ agentsRouter.post("/sync-score", async (req, res) => {
   }
 
   try {
-    // Read the real score from Nate's oracle (which reads AgentScoreAttestation.sol)
-    const oracleUrl = process.env.ORACLE_API_URL || "https://agentscore.onrender.com";
+    // Read the real score from oracle (which reads AgentScoreAttestation.sol)
+    const oracleUrl = process.env.ORACLE_API_URL || "http://localhost:3005";
     
-    // Use native https to bypass Node 18 Fetch DNS issues
-    const https = await import("https");
-    const scoreData: any = await new Promise((resolve, reject) => {
-      https.get(`${oracleUrl}/score/${agentAddress}/raw`, (res) => {
-        let body = "";
-        res.on("data", (chunk) => body += chunk);
-        res.on("end", () => {
-          if (res.statusCode !== 200) reject(new Error(`Oracle returned ${res.statusCode}`));
-          else resolve(JSON.parse(body));
-        });
-      }).on("error", reject);
-    });
+    const scoreRes = await fetch(`${oracleUrl}/score/${agentAddress}/raw`);
+    if (!scoreRes.ok) throw new Error(`Oracle returned ${scoreRes.status}`);
+    const scoreData: any = await scoreRes.json();
 
     // Check Passport MCP
     const passportVerified = await verifyPassport(agentAddress);

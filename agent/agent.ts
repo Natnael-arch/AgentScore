@@ -109,7 +109,7 @@ async function routeIncomeToLoan(amountWei: string) {
 /**
  * Trigger scoring of self via the Score API
  */
-async function payForOwnScore() {
+export async function payForOwnScore() {
   console.log("\n📈 Triggering self-score update...");
   const agentAddr = wallet.address;
   const url = `${SCORE_API_URL}/score/${agentAddr}`;
@@ -120,16 +120,31 @@ async function payForOwnScore() {
     const data = await res.json();
     const requirements = data.accepts[0];
     
-    console.log(`  💸 System requires ${requirements.maxAmountRequired} PYUSD. Paying...`);
-    
-    // In a real AA setup, we'd sign a meta-tx or use the gasless API.
-    // For this hackathon demo, we simulate the x402 header.
-    // The header is a base64 encoded JSON of the payment details.
+    const payeeAddr = requirements.payTo;
+    const amount    = requirements.maxAmountRequired;
+    const asset     = requirements.asset;
+
+    console.log(`  💸 Initiating real on-chain PYUSD payment of 0.01 PYUSD...`);
+    const pyusdContract = new ethers.Contract(
+      asset,
+      ["function transfer(address to, uint256 amount) external returns (bool)"],
+      wallet
+    );
+
+    const tx = await pyusdContract.transfer(payeeAddr, amount);
+    console.log(`  💸 Payment transaction submitted: ${tx.hash}. Waiting for block confirmation...`);
+    const receipt = await tx.wait();
+    if (!receipt || receipt.status !== 1) {
+      throw new Error("Payment transaction failed on-chain");
+    }
+    console.log(`  💸 Payment transaction successful and mined in block ${receipt.blockNumber}`);
+
     const paymentBody = {
-      payee: requirements.payTo,
-      amount: requirements.maxAmountRequired,
-      asset: requirements.asset,
-      txHash: "0x" + "0".repeat(64) // Placeholder for demo, typically includes actual tx proof
+      payer: wallet.address,
+      payee: payeeAddr,
+      amount: amount,
+      asset: asset,
+      txHash: tx.hash
     };
     const header = Buffer.from(JSON.stringify(paymentBody)).toString('base64');
 

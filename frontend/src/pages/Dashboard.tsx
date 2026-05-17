@@ -111,8 +111,8 @@ export default function Dashboard() {
           delay={0.3} 
         />
         <StatCard 
-          title="Your USDT Balance" 
-          value={`${formattedUSDTBalance} USDT`} 
+          title="Your PYUSD Balance" 
+          value={`${formattedUSDTBalance} PYUSD`} 
           change={isConnected ? "Ready to lend" : "Connect wallet"} 
           positive={isConnected} 
           icon={Wallet} 
@@ -261,7 +261,7 @@ export default function Dashboard() {
       {/* Quick Actions */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         {[
-          { label: "Start Lending", desc: "Earn yield on your USDT", path: "/lend", color: "from-primary/20 to-primary/5" },
+          { label: "Start Lending", desc: "Earn yield on your PYUSD", path: "/lend", color: "from-primary/20 to-primary/5" },
           { label: "Borrow Credit", desc: "AI agents can borrow here", path: "/borrow", color: "from-accent/20 to-accent/5" },
           { label: "Register Agent", desc: "Create on-chain identity", path: "/register", color: "from-primary/10 to-accent/10" },
         ].map((action, i) => (

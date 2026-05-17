@@ -293,7 +293,7 @@
               <span style="font-size:11px;color:var(--text3)">Take Profit</span><span class="badge badge-green">+5.0%</span>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center">
-              <span style="font-size:11px;color:var(--text3)">Max Hold</span><span class="badge badge-amber">30 min</span>
+              <span style="font-size:11px;color:var(--text3)">Max Hold</span><span class="badge badge-amber">5 min</span>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center">
               <span style="font-size:11px;color:var(--text3)">Size/Trade</span><span class="badge badge-blue">$10.00</span>
@@ -399,7 +399,7 @@
     let ws = null;
     let wsReconnectTimer = null;
     const priceHistory = [];
-    const MAX_POINTS = 60;
+    const MAX_POINTS = 30;
     const positionOpenTimes = {};
     const closedTrades = [];
 
@@ -575,7 +575,7 @@
 
       const sigModelEl = document.getElementById('sig-model');
       if (sigModelEl) {
-        sigModelEl.textContent = state.lastSignal?.model ?? 'qwen3-0.6b';
+        sigModelEl.textContent = state.lastSignal?.model ?? 'KiteCredit Signal Engine v1';
       }
 
       const borrowed  = parseFloat(state.loan?.borrowed ?? '0');

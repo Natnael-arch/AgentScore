@@ -10,6 +10,19 @@ const LENDING_POOL_ABI = [
   "function getScore(address) external view returns (uint16 score, uint32 timestamp)"
 ];
 
+function assessEligibility(score: number) {
+  if (score < 500) {
+    return { eligible: false, maxLoan: 0, interestRate: 0, repaymentSplit: 30, message: "Score too low" };
+  }
+  let maxLoan = 0;
+  let interestRate = 20.0;
+  if (score >= 800) { maxLoan = 500; interestRate = 5.0; }
+  else if (score >= 700) { maxLoan = 200; interestRate = 10.0; }
+  else if (score >= 600) { maxLoan = 50; interestRate = 15.0; }
+  else { maxLoan = 10; interestRate = 20.0; }
+  return { eligible: true, maxLoan, interestRate, repaymentSplit: 30 };
+}
+
 loansRouter.get("/terms/:address", async (req, res) => {
   try {
     const { address } = req.params;

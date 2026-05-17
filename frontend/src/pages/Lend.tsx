@@ -18,9 +18,13 @@ export default function Lend() {
   const [transactions, setTransactions] = useState<any[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(true);
 
+  // Optimistic UI state for instant presentation updates
+  const [optimisticDeposits, setOptimisticDeposits] = useState<number | null>(null);
+  const [optimisticBalance, setOptimisticBalance] = useState<number | null>(null);
+
   // Contract hooks
-  const { data: pyusdBalance } = usePYUSDBalance(account);
-  const { data: lenderPosition } = useLenderPosition(account);
+  const { data: pyusdBalance, refetch: refetchBalance } = usePYUSDBalance(account);
+  const { data: lenderPosition, refetch: refetchPosition } = useLenderPosition(account);
   const { deposit: contractDeposit, isPending: isDepositPending, isConfirming: isDepositConfirming } = useDepositToLendingPool(account);
   const { withdraw: contractWithdraw, isPending: isWithdrawPending, isConfirming: isWithdrawConfirming } = useWithdrawFromLendingPool(account);
 
@@ -28,6 +32,10 @@ export default function Lend() {
   const fetchLenderData = async () => {
     if (!account) return;
     try {
+      // Force Wagmi hooks to fetch latest live on-chain values
+      if (refetchBalance) refetchBalance();
+      if (refetchPosition) refetchPosition();
+
       const [stats, position, recentTxs] = await Promise.all([
         api.getPoolStats(),
         api.getLenderPosition(account),
@@ -49,16 +57,22 @@ export default function Lend() {
   };
 
   useEffect(() => {
+    setOptimisticDeposits(null);
+    setOptimisticBalance(null);
     fetchLenderData();
   }, [account]);
 
   const formattedPYUSDBalance = pyusdBalance ? Number(formatUnits(pyusdBalance, 18)).toFixed(2) : '0.00';
-  // Use API data for deposits, fallback to contract data
-  // PYUSD has 18 decimals
-  const depositedAmount = lenderData ? (lenderData.deposited_amount || 0).toFixed(2) : 
-    (lenderPosition ? Number(formatUnits(lenderPosition[0], 18)).toFixed(2) : '0.00');
-  const earnedInterest = lenderData ? (lenderData.earned_interest || 0).toFixed(2) : 
-    (lenderPosition ? Number(formatUnits(lenderPosition[1], 18)).toFixed(2) : '0.00');
+  // Prioritize live on-chain contract data as the ultimate source of truth, fallback to API data
+  const baseDepositedAmount = lenderPosition ? Number(formatUnits(lenderPosition[0], 18)).toFixed(2) : 
+    (lenderData ? (lenderData.deposited_amount || 0).toFixed(2) : '0.00');
+  
+  // Apply optimistic values if set
+  const depositedAmount = optimisticDeposits !== null ? optimisticDeposits.toFixed(2) : baseDepositedAmount;
+  const displayPYUSDBalance = optimisticBalance !== null ? optimisticBalance.toFixed(2) : formattedPYUSDBalance;
+
+  const earnedInterest = lenderPosition ? Number(formatUnits(lenderPosition[1], 18)).toFixed(2) : 
+    (lenderData ? (lenderData.earned_interest || 0).toFixed(2) : '0.00');
 
   const handleSubmit = async () => {
     console.log("Submit triggered", { tab, amount, isConnected, account });
@@ -76,7 +90,7 @@ export default function Lend() {
       return;
     }
     
-    const balanceNum = parseFloat(formattedPYUSDBalance);
+    const balanceNum = parseFloat(displayPYUSDBalance);
     console.log("Balance check:", { amountNum, balanceNum, tab });
     
     if (tab === "deposit") {
@@ -103,35 +117,63 @@ export default function Lend() {
       }
     }
 
-    setLoading(true);
     try {
       if (tab === "deposit") {
-        // First deposit to contract - wait for confirmation
-        const result = await contractDeposit(amount);
-        if (result) {
-          // Only record in backend after blockchain confirmation
-          await api.deposit({ lender_address: account!, amount: parseFloat(amount) });
-          toast.success("Deposit confirmed on-chain!");
-          setAmount("");
-          // Refresh data after successful transaction
-          await fetchLenderData();
-        }
+        // Optimistic UI updates - instant visual confirmation for live demo speed
+        const currentDep = parseFloat(depositedAmount);
+        const currentBal = parseFloat(displayPYUSDBalance);
+        setOptimisticDeposits(currentDep + amountNum);
+        setOptimisticBalance(Math.max(0, currentBal - amountNum));
+        
+        toast.success(`Transaction submitted! Depositing ${amountNum} PYUSD in the background...`, {
+          duration: 5000,
+        });
+        setAmount("");
+
+        // Run the contract deposit asynchronously in the background
+        contractDeposit(amount).then(async (result) => {
+          if (result) {
+            await api.deposit({ lender_address: account!, amount: amountNum });
+            toast.success(`On-chain deposit of ${amountNum} PYUSD completed!`);
+            // Silently sync the latest truth from blockchain/backend
+            fetchLenderData();
+          }
+        }).catch(err => {
+          console.error("Background deposit failed:", err);
+          // Revert optimistic updates if they explicitly reject or fail
+          toast.error("Deposit transaction failed or was rejected.");
+          setOptimisticDeposits(null);
+          setOptimisticBalance(null);
+        });
       } else {
-        // First withdraw from contract - wait for confirmation
-        const result = await contractWithdraw(amount);
-        if (result) {
-          // Only record in backend after blockchain confirmation
-          await api.withdraw({ lender_address: account!, amount: parseFloat(amount) });
-          toast.success("Withdrawal confirmed on-chain!");
-          setAmount("");
-          // Refresh data after successful transaction
-          await fetchLenderData();
-        }
+        // Optimistic UI updates - instant visual confirmation for live demo speed
+        const currentDep = parseFloat(depositedAmount);
+        const currentBal = parseFloat(displayPYUSDBalance);
+        setOptimisticDeposits(Math.max(0, currentDep - amountNum));
+        setOptimisticBalance(currentBal + amountNum);
+
+        toast.success(`Transaction submitted! Withdrawing ${amountNum} PYUSD in the background...`, {
+          duration: 5000,
+        });
+        setAmount("");
+
+        // Run the contract withdrawal asynchronously in the background
+        contractWithdraw(amount).then(async (result) => {
+          if (result) {
+            await api.withdraw({ lender_address: account!, amount: amountNum });
+            toast.success(`On-chain withdrawal of ${amountNum} PYUSD completed!`);
+            fetchLenderData();
+          }
+        }).catch(err => {
+          console.error("Background withdrawal failed:", err);
+          // Revert optimistic updates if they explicitly reject or fail
+          toast.error("Withdrawal transaction failed or was rejected.");
+          setOptimisticDeposits(null);
+          setOptimisticBalance(null);
+        });
       }
     } catch (error: any) {
       toast.error(error.message || `${tab === "deposit" ? "Deposit" : "Withdraw"} failed`);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -175,7 +217,7 @@ export default function Lend() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm text-muted-foreground">Available Balance</p>
-              <p className="text-2xl font-bold">{`${formattedPYUSDBalance} PYUSD`}</p>
+              <p className="text-2xl font-bold">{`${displayPYUSDBalance} PYUSD`}</p>
             </div>
             <Clock className="w-5 h-5 text-primary" />
           </div>
@@ -219,7 +261,7 @@ export default function Lend() {
                 <button
                   onClick={() => {
                     if (tab === "deposit") {
-                      setAmount(formattedPYUSDBalance);
+                      setAmount(displayPYUSDBalance);
                     } else {
                       // For withdraw, use deposited amount + earned interest
                       const withdrawable = (parseFloat(depositedAmount) + parseFloat(earnedInterest)).toFixed(2);
@@ -238,7 +280,7 @@ export default function Lend() {
               <input
                 type="range"
                 min="0"
-                max={tab === "deposit" ? parseFloat(formattedPYUSDBalance) || 10000 : (parseFloat(depositedAmount) + parseFloat(earnedInterest)) || 10000}
+                max={tab === "deposit" ? parseFloat(displayPYUSDBalance) || 10000 : (parseFloat(depositedAmount) + parseFloat(earnedInterest)) || 10000}
                 step="100"
                 value={parseFloat(amount) || 0}
                 onChange={(e) => setAmount(e.target.value)}
@@ -248,7 +290,7 @@ export default function Lend() {
                 <span>0</span>
                 <span>
                   {tab === "deposit" 
-                    ? `${parseFloat(formattedPYUSDBalance).toLocaleString()} PYUSD` 
+                    ? `${parseFloat(displayPYUSDBalance).toLocaleString()} PYUSD` 
                     : `${(parseFloat(depositedAmount) + parseFloat(earnedInterest)).toLocaleString()} PYUSD`}
                 </span>
               </div>
@@ -257,9 +299,9 @@ export default function Lend() {
             {/* Validation Messages */}
             {amount && parseFloat(amount) > 0 && (
               <div className="space-y-2">
-                {tab === "deposit" && parseFloat(amount) > parseFloat(formattedPYUSDBalance) && (
+                {tab === "deposit" && parseFloat(amount) > parseFloat(displayPYUSDBalance) && (
                   <p className="text-xs text-red-500 flex items-center gap-1">
-                    <span>❌</span> Amount exceeds wallet balance ({parseFloat(formattedPYUSDBalance).toFixed(2)} PYUSD)
+                    <span>❌</span> Amount exceeds wallet balance ({parseFloat(displayPYUSDBalance).toFixed(2)} PYUSD)
                   </p>
                 )}
                 {tab === "withdraw" && parseFloat(amount) > (parseFloat(depositedAmount) + parseFloat(earnedInterest)) && (
@@ -267,7 +309,7 @@ export default function Lend() {
                     <span>❌</span> Amount exceeds deposited funds ({(parseFloat(depositedAmount) + parseFloat(earnedInterest)).toFixed(2)} PYUSD)
                   </p>
                 )}
-                {tab === "deposit" && parseFloat(amount) <= parseFloat(formattedPYUSDBalance) && (
+                {tab === "deposit" && parseFloat(amount) <= parseFloat(displayPYUSDBalance) && (
                   <p className="text-xs text-green-500 flex items-center gap-1">
                     <span>✓</span> Valid amount
                   </p>
@@ -305,7 +347,7 @@ export default function Lend() {
               onClick={handleSubmit}
               disabled={(() => {
                 const amt = parseFloat(amount || '0');
-                const bal = parseFloat(formattedPYUSDBalance || '0');
+                const bal = parseFloat(displayPYUSDBalance || '0');
                 const maxWithdraw = parseFloat(depositedAmount || '0') + parseFloat(earnedInterest || '0');
                 if (!amount || amt <= 0) return true;
                 if (tab === 'deposit' && amt > bal) return true;

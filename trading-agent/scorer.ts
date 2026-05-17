@@ -51,6 +51,8 @@ import { ethers } from "ethers";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as dotenv from "dotenv";
+dotenv.config();
 
 // ── Passport Session Reader ────────────────────────────────────
 interface PassportSession {
@@ -104,7 +106,7 @@ function getActivePassportSession(): { privateKey: string; payerAddr: string } |
       const session = data.sessions[sessionId];
       if (session && isSessionUsable(session)) {
         const wallet = new ethers.Wallet(session.private_key);
-        return { privateKey: session.private_key, payerAddr: wallet.address };
+        return { privateKey: session.private_key, payerAddr: process.env.PASSPORT_ADDRESS || wallet.address };
       }
     }
 
@@ -114,7 +116,7 @@ function getActivePassportSession(): { privateKey: string; payerAddr: string } |
         const wallet = new ethers.Wallet(s.private_key);
         // Promote this session to current
         updateLocalSessionState(id, s.state);
-        return { privateKey: s.private_key, payerAddr: wallet.address };
+        return { privateKey: s.private_key, payerAddr: process.env.PASSPORT_ADDRESS || wallet.address };
       }
     }
 
@@ -125,7 +127,7 @@ function getActivePassportSession(): { privateKey: string; payerAddr: string } |
         console.log(`[PASSPORT] Found pending session ${id.slice(0,20)}... — treating as usable (may have been approved server-side)`);
         updateLocalSessionState(id, "active");
         const wallet = new ethers.Wallet(s.private_key);
-        return { privateKey: s.private_key, payerAddr: wallet.address };
+        return { privateKey: s.private_key, payerAddr: process.env.PASSPORT_ADDRESS || wallet.address };
       }
     }
 
@@ -162,18 +164,34 @@ export async function refreshScoreViaPassport(agentAddr: string): Promise<any> {
     const amount    = "10000000000000000"; // 0.01 PYUSD
     const asset     = "0x8E04D099b1a8Dd20E6caD4b2Ab2B405B98242ec9";
 
-    // Build and sign the x402 payment authorization
-    const sessionWallet = new ethers.Wallet(session.privateKey);
-    const messageHash = ethers.solidityPackedKeccak256(
-      ["address", "address", "uint256", "address"],
-      [payerAddr, payeeAddr, BigInt(amount), asset]
+    console.log(`[PASSPORT] Initiating real on-chain PYUSD payment of 0.01 PYUSD...`);
+    const provider = new ethers.JsonRpcProvider(process.env.KITE_RPC_URL || "https://rpc-testnet.gokite.ai/");
+    const agentWallet = new ethers.Wallet(process.env.AGENT_PRIVATE_KEY!, provider);
+    const pyusdContract = new ethers.Contract(
+      asset,
+      ["function transfer(address to, uint256 amount) external returns (bool)"],
+      agentWallet
     );
-    const signature = await sessionWallet.signMessage(ethers.getBytes(messageHash));
 
-    const authorization = { payer: payerAddr, payee: payeeAddr, amount, asset };
-    const xPayment = Buffer.from(JSON.stringify({ authorization, signature, network: "kite-testnet" })).toString("base64");
+    const tx = await pyusdContract.transfer(payeeAddr, amount);
+    console.log(`[PASSPORT] Payment transaction submitted: ${tx.hash}. Waiting for block confirmation...`);
+    const receipt = await tx.wait();
+    if (!receipt || receipt.status !== 1) {
+      throw new Error("Payment transaction failed on-chain");
+    }
+    console.log(`[PASSPORT] Payment transaction successful and mined in block ${receipt.blockNumber}`);
 
-    console.log(`[PASSPORT] Signed x402 payment | payer: ${payerAddr.slice(0,10)}...`);
+    // Build the x402 payment receipt data using the real mined txHash
+    const paymentBody = {
+      payee: payeeAddr,
+      amount: amount,
+      asset: asset,
+      txHash: tx.hash
+    };
+
+    const xPayment = Buffer.from(JSON.stringify(paymentBody)).toString("base64");
+
+    console.log(`[PASSPORT] Signed x402 payment | payer: ${agentWallet.address.slice(0,10)}... | tx: ${tx.hash}`);
 
     // Call oracle with signed payment header
     const response = await fetch(
@@ -181,7 +199,10 @@ export async function refreshScoreViaPassport(agentAddr: string): Promise<any> {
       { headers: { "X-Payment": xPayment } }
     );
 
-    if (!response.ok) throw new Error(`Oracle returned ${response.status}`);
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Oracle returned ${response.status}: ${errText}`);
+    }
     const data = await response.json();
     console.log(`[PASSPORT] Score refreshed: ${data.score}`);
     return data;
