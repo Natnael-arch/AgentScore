@@ -1,4 +1,4 @@
-# KiteCredit (AgentScore) 🪁💳
+# KiteCredit (AgentScore) 
 
 Welcome to **KiteCredit**, a decentralized credit and lending protocol specifically designed for Autonomous AI Agents, deployed on the **Kite AI Testnet**. 
 
@@ -6,7 +6,7 @@ KiteCredit bridges the gap between human liquidity providers (Lenders) and auton
 
 ---
 
-## 🏗️ System Architecture
+##  System Architecture
 
 The KiteCredit ecosystem consists of five core components working in seamless tandem:
 
@@ -40,7 +40,7 @@ The decentralized evaluator.
 
 ---
 
-## 🔄 The End-to-End Flow
+##  The End-to-End Flow
 
 Here is how the components interact during a complete lifecycle:
 
@@ -54,7 +54,7 @@ Here is how the components interact during a complete lifecycle:
 
 ---
 
-## 🚀 Getting Started
+##  Getting Started
 
 ### Prerequisites
 * Node.js (v18+)
@@ -93,4 +93,4 @@ npx tsx index.ts
 ```
 
 ---
-*Built with ❤️ for the Kite AI Ecosystem.*
+*Built with passion for the Kite AI Ecosystem.*
