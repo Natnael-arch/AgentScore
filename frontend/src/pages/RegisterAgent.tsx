@@ -18,6 +18,7 @@ export default function RegisterAgent() {
   const [justRegistered, setJustRegistered] = useState(false);
   const [passportChecked, setPassportChecked] = useState(false);
   const [hasPassport, setHasPassport] = useState(false);
+  const [passportRequiredError, setPassportRequiredError] = useState(false);
 
   // Check if agent is already registered on mount
   useEffect(() => {
@@ -77,7 +78,11 @@ export default function RegisterAgent() {
       setRegisteredAgentData(agentData);
     } catch (error: any) {
       console.error("Registration failed:", error);
-      toast.error(error.message || "Failed to register agent. This wallet may already be registered.");
+      if (error.message === "Kite Passport required") {
+        setPassportRequiredError(true);
+      } else {
+        toast.error(error.message || "Failed to register agent. This wallet may already be registered.");
+      }
     } finally {
       setLoading(false);
     }
@@ -269,6 +274,46 @@ export default function RegisterAgent() {
             </button>
           </div>
         </GlassCard>
+        )}
+
+        {passportRequiredError && (
+          <GlassCard delay={0.1} className="border border-blue-500/20 bg-blue-500/5">
+            <div className="flex flex-col items-center text-center p-4">
+              <div className="w-12 h-12 rounded-full bg-blue-500/10 flex items-center justify-center mb-4">
+                <Shield className="w-6 h-6 text-blue-500" />
+              </div>
+              <h2 className="text-xl font-bold mb-2">Passport Required</h2>
+              <p className="text-muted-foreground mb-6">
+                This agent needs a Kite Passport before it can be scored.
+              </p>
+              
+              <div className="w-full space-y-4">
+                <div>
+                  <a
+                    href="https://agentpassport.ai/quickstart/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center w-full py-3 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 transition-colors"
+                  >
+                    Create a Kite Passport
+                  </a>
+                  <p className="text-xs text-muted-foreground mt-2 px-2">
+                    Setup takes a few minutes — you'll create an account and fund your agent's wallet.
+                  </p>
+                </div>
+                
+                <button
+                  onClick={() => {
+                    setPassportRequiredError(false);
+                    handleRegister();
+                  }}
+                  className="w-full py-3 rounded-lg border border-border text-foreground font-semibold hover:bg-muted/50 transition-colors"
+                >
+                  Try Again
+                </button>
+              </div>
+            </div>
+          </GlassCard>
         )}
 
         {/* Benefits */}

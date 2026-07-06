@@ -2,7 +2,7 @@ import dns from "node:dns";
 dns.setDefaultResultOrder('ipv4first');
 import express from "express";
 import cors from "cors";
-import { config } from "./config.js";
+import { config, isOffline } from "./config.js";
 import { agentsRouter } from "./routes/agents.js";
 import { loansRouter } from "./routes/loans.js";
 import { lendingRouter } from "./routes/lending.js";
@@ -20,7 +20,11 @@ app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 
 app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok", timestamp: new Date().toISOString() });
+  res.json({ 
+    status: "ok", 
+    timestamp: new Date().toISOString(),
+    storage_mode: isOffline ? "volatile_fallback" : "supabase"
+  });
 });
 
 app.use("/api/agents", agentsRouter);

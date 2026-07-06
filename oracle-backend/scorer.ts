@@ -348,12 +348,14 @@ function emptyScore(): ScoreResult {
  */
 export async function computeScore(
   agentAddress: string,
+  passportId?: string,
   passportToken: string = process.env.PASSPORT_USER_JWT || ""
 ): Promise<ScoreResult> {
+  const targetId = passportId || agentAddress;
 
   // PRIMARY: Passport history (fast, complete, verified)
   const passportHistory = await getPassportHistory(
-    agentAddress, passportToken
+    targetId, passportToken
   );
 
   // FALLBACK: blockchain scan if Passport unavailable

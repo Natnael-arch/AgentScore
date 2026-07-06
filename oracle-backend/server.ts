@@ -88,6 +88,7 @@ async function verifyPaymentOnChain(header: string) {
  */
 app.get("/score/:addr", async (req, res) => {
   const { addr } = req.params;
+  const passportId = req.query.passportId as string | undefined;
   const paymentHeader = req.headers["x-payment"] as string;
 
   if (!paymentHeader) {
@@ -150,7 +151,7 @@ app.get("/score/:addr", async (req, res) => {
     }
 
     // 2. Compute score
-    const scoreData = await computeScore(addr);
+    const scoreData = await computeScore(addr, passportId);
 
     // 3. Attest on-chain
     const txHash = await attestOnChain(addr, scoreData);
@@ -173,8 +174,9 @@ app.get("/score/:addr", async (req, res) => {
  */
 app.get("/score/:addr/raw", async (req, res) => {
   const { addr } = req.params;
+  const passportId = req.query.passportId as string | undefined;
   try {
-    const scoreData = await computeScore(addr);
+    const scoreData = await computeScore(addr, passportId);
     res.json(scoreData);
   } catch (error: any) {
     res.status(500).json({ error: error.message });

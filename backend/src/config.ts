@@ -7,7 +7,7 @@ dotenv.config();
 
 export const config = {
   port: parseInt(process.env.PORT || "3002"),
-  supabaseUrl: process.env.SUPABASE_URL || "",
+  supabaseUrl: process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "",
   supabaseKey: process.env.SUPABASE_SERVICE_ROLE_KEY || "",
   kiteRpcUrl: process.env.KITE_RPC_URL || "https://rpc-testnet.gokite.ai",
   kiteChainId: parseInt(process.env.KITE_CHAIN_ID || "2368"),
@@ -34,7 +34,8 @@ class LocalSupabaseQuery {
   }
 
   private getFilePath() {
-    return path.resolve(process.cwd(), "db.json");
+    const dataDir = process.env.DATA_DIR || process.cwd();
+    return path.resolve(dataDir, "db.json");
   }
 
   private readData(): Record<string, any[]> {
@@ -121,6 +122,7 @@ class LocalSupabaseQuery {
   }
 
   async then(resolve: any, reject?: any) {
+    console.warn("⚠️ WARNING: Supabase unreachable, using volatile local storage (db.json). Data may be lost on restart.");
     try {
       const db = this.readData();
       if (!db[this.table]) db[this.table] = [];
@@ -245,17 +247,20 @@ class LocalSupabase {
 }
 
 let client: any;
-const isOffline = config.supabaseUrl.includes("ydzvybbwjkvglmtegtlw.supabase.co");
+const hasSupabaseCredentials = config.supabaseUrl.length > 0 && config.supabaseKey.length > 0;
+export let isOffline = !hasSupabaseCredentials;
 
-if (isOffline) {
-  console.log("⚠️ Supabase host is offline/unreachable. Falling back to local db.json database!");
+if (!hasSupabaseCredentials) {
+  console.log("⚠️ Supabase credentials missing. Falling back to local db.json database!");
   client = new LocalSupabase();
 } else {
   try {
     client = createClient(config.supabaseUrl, config.supabaseKey);
+    console.log(`✅ Supabase client connected to ${config.supabaseUrl}`);
   } catch (e) {
     console.log("⚠️ Error creating Supabase client. Falling back to local db.json database!");
     client = new LocalSupabase();
+    isOffline = true;
   }
 }
 

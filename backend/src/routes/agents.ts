@@ -3,7 +3,7 @@ import { supabase } from "../config.js";
 
 export const agentsRouter = Router();
 
-async function verifyPassport(agentAddress: string): Promise<boolean> {
+async function verifyPassport(agentAddress: string): Promise<{ verified: boolean, passportId?: string } | "unknown"> {
   try {
     const response = await fetch(
       "https://passport.prod.gokite.ai/v1/agents/verify",
@@ -13,12 +13,17 @@ async function verifyPassport(agentAddress: string): Promise<boolean> {
         body: JSON.stringify({ agent_address: agentAddress })
       }
     );
+    if (!response.ok) {
+      return "unknown";
+    }
     const data = await response.json();
-    return data.verified === true;
-  } catch {
-    // If Passport API is down/unreachable, allow registration but flag as unverified on the UI
-    console.warn(`⚠️ Passport API unreachable for ${agentAddress}. Allowing registration with unverified status.`);
-    return true;
+    return {
+      verified: data.verified === true,
+      passportId: data.passport_id || data.id || data.agent_id
+    };
+  } catch (error) {
+    console.error(`❌ Passport API unreachable for ${agentAddress}:`, error);
+    return "unknown";
   }
 }
 
@@ -72,6 +77,7 @@ agentsRouter.get("/:address", async (req, res) => {
       failedPayments: data.failed_payments,
       totalPayments: data.total_payments,
       passportVerified: data.passport_verified || false,
+      passportId: data.passport_id || null,
       passport: {
         agentType: data.agent_type,
         modelHash: data.model_hash || "0x0000...0000",
@@ -93,15 +99,24 @@ agentsRouter.post("/", async (req, res) => {
       return res.status(400).json({ error: "address is required" });
     }
 
-    const passportVerified = await verifyPassport(address);
+    const verificationResult = await verifyPassport(address);
 
-    if (!passportVerified) {
+    if (verificationResult === "unknown") {
+      return res.status(503).json({
+        error: "Service Unavailable",
+        message: "Could not verify Kite Passport, please retry"
+      });
+    }
+
+    if (!verificationResult.verified) {
       return res.status(403).json({
         error: "Kite Passport required",
         message: "Agent must have a registered Kite Passport to use KiteCredit",
         registerAt: "https://agentpassport.ai"
       });
     }
+    
+    const passportId = verificationResult.passportId || null;
 
     const { data: existing } = await supabase
       .from("agents")
@@ -120,7 +135,8 @@ agentsRouter.post("/", async (req, res) => {
         name: name || "Unknown Agent",
         agent_type: agent_type || "General Purpose",
         model_hash: model_hash || null,
-        passport_verified: passportVerified,
+        passport_verified: true,
+        passport_id: passportId,
       })
       .select()
       .single();
@@ -168,30 +184,45 @@ agentsRouter.post("/sync-score", async (req, res) => {
   }
 
   try {
+    // Check Passport MCP
+    const verificationResult = await verifyPassport(agentAddress);
+    const isVerified = verificationResult !== "unknown" && verificationResult.verified === true;
+    let passportId = verificationResult !== "unknown" ? verificationResult.passportId : null;
+
+    if (!passportId) {
+      const { data: existingAgent } = await supabase.from("agents").select("passport_id").eq("address", agentAddress).single();
+      if (existingAgent && existingAgent.passport_id) {
+        passportId = existingAgent.passport_id;
+      }
+    }
+
     // Read the real score from oracle (which reads AgentScoreAttestation.sol)
     const oracleUrl = process.env.ORACLE_API_URL || "http://localhost:3005";
+    const oracleQuery = passportId ? `?passportId=${encodeURIComponent(passportId)}` : "";
     
-    const scoreRes = await fetch(`${oracleUrl}/score/${agentAddress}/raw`);
+    const scoreRes = await fetch(`${oracleUrl}/score/${agentAddress}/raw${oracleQuery}`);
     if (!scoreRes.ok) throw new Error(`Oracle returned ${scoreRes.status}`);
     const scoreData: any = await scoreRes.json();
 
-    // Check Passport MCP
-    const passportVerified = await verifyPassport(agentAddress);
-
     // Update Supabase cache with the real on-chain score
     try {
+      const updateData: any = {
+        address:        agentAddress.toLowerCase(),
+        score:          scoreData.score,
+        payment_rate:   scoreData.paymentRate,
+        diversity:      scoreData.diversity,
+        tx_count:       scoreData.txCount,
+        age_days:       scoreData.agentAgeDays,
+        passport_verified: isVerified,
+        last_synced_at: new Date().toISOString()
+      };
+      if (passportId) {
+        updateData.passport_id = passportId;
+      }
+
       const { error } = await supabase
         .from("agents")
-        .upsert({
-          address:        agentAddress.toLowerCase(),
-          score:          scoreData.score,
-          payment_rate:   scoreData.paymentRate,
-          diversity:      scoreData.diversity,
-          tx_count:       scoreData.txCount,
-          age_days:       scoreData.agentAgeDays,
-          passport_verified: passportVerified,
-          last_synced_at: new Date().toISOString()
-        }, { onConflict: "address" });
+        .upsert(updateData, { onConflict: "address" });
       if (error) console.error("Supabase error:", error);
     } catch (e: any) {
       console.error("Supabase offline, skipping write:", e);
